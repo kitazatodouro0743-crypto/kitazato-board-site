@@ -39,6 +39,17 @@
   .sugg button { min-height: 40px; padding: 6px 10px; font-size: 15px; border-radius: 8px;
                  border: 1px solid var(--line); background: var(--on); color: var(--ink); }
   .hint { color: var(--sub); font-size: 14px; margin-top: 6px; }
+  /* 現場の写真（任意・2026-12-09） */
+  .ph-btns { display: flex; gap: 8px; }
+  .ph-btns button { flex: 1; min-height: 48px; font-size: 16px; border-radius: 10px; border: 1px solid var(--line);
+                    background: var(--card); color: var(--ink); font-weight: 600; }
+  .ph-list { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+  .ph-list:empty { display: none; }
+  .ph-list div { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: var(--line); }
+  .ph-list img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ph-list button { position: absolute; top: 3px; right: 3px; width: 28px; height: 28px; border-radius: 50%; border: 0;
+                    background: rgba(0,0,0,.6); color: #fff; font-size: 16px; line-height: 28px; padding: 0; }
+  .ph-busy { color: var(--sub); font-size: 14px; margin-top: 8px; }
   .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--line);
          padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .bar .in { max-width: 520px; margin: 0 auto; display: flex; gap: 8px; }
@@ -114,6 +125,15 @@
       <label for="memo">メモ（任意）</label>
       <textarea id="memo" placeholder="見積期限・場所など"></textarea>
     </div>
+    <div class="q">
+      <span class="lab">現場の写真（任意）</span>
+      <div class="ph-btns"><button type="button" id="phCam">カメラで撮る</button><button type="button" id="phLib">写真から選ぶ</button></div>
+      <input id="phCamIn" type="file" accept="image/*" capture="environment" hidden>
+      <input id="phLibIn" type="file" accept="image/*" multiple hidden>
+      <div class="ph-list" id="phList"></div>
+      <div class="ph-busy" id="phBusy" hidden>写真を小さくしています…</div>
+      <div class="hint">工事フォルダの「02_工事写真／現場確認_日付」に入ります。フォルダがまだ無い工事は、フォルダを作ったときに入ります。10枚まで。</div>
+    </div>
     <p id="formErr" class="err" hidden></p>
   </section>
 
@@ -171,7 +191,42 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} },
 };
-const state = { company: "", who: "", kubun: "", koshu: "", yotei: "1" };
+const state = { company: "", who: "", kubun: "", koshu: "", yotei: "1", photos: [] };
+const PH_MAX = 10, PH_EDGE = 1600;
+// iPhoneの写真（1枚3〜5MB）を長い辺1600pxのJPEGにしてから送る。電波の弱い現場でも送れるように
+async function shrink(file) {
+  let img, w, h;
+  try { img = await createImageBitmap(file, { imageOrientation: "from-image" }); w = img.width; h = img.height; }
+  catch (e) {
+    img = await new Promise((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ng; i.src = URL.createObjectURL(file); });
+    w = img.naturalWidth; h = img.naturalHeight;
+  }
+  const k = Math.min(1, PH_EDGE / Math.max(w, h)), c = document.createElement("canvas");
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.8);
+}
+function renderPhotos() {
+  const box = $("phList"); box.innerHTML = "";
+  state.photos.forEach((p, i) => {
+    const d = document.createElement("div"), im = document.createElement("img"), x = document.createElement("button");
+    im.src = p; x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "この写真を外す");
+    x.onclick = () => { state.photos.splice(i, 1); renderPhotos(); };
+    d.append(im, x); box.appendChild(d);
+  });
+  $("phCam").disabled = $("phLib").disabled = state.photos.length >= PH_MAX;
+}
+async function addPhotos(files) {
+  const list = Array.from(files || []).filter((f) => /^image\//.test(f.type) || /\.(heic|heif|jpe?g|png)$/i.test(f.name));
+  if (!list.length) return;
+  $("phBusy").hidden = false;
+  for (const f of list) {
+    if (state.photos.length >= PH_MAX) break;
+    try { state.photos.push(await shrink(f)); } catch (e) { /* 読めない写真は飛ばす */ }
+    renderPhotos();
+  }
+  $("phBusy").hidden = true;
+}
 
 // 登録する人・発注者名の一覧は合言葉が合ったときに受信箱GASからもらう（公開のソースに名前を書かないため）
 function lists() { try { return JSON.parse(store.get(LS_LISTS) || "{}"); } catch (e) { return {}; } }
@@ -296,6 +351,7 @@ function formData() {
     company: state.company, who: state.who, kubun: state.kubun, koshu: state.koshu, yotei: state.yotei === "1",
     hacchusha: hacchushaValue().name, kojimei: $("kojimei").value.trim(), memo: $("memo").value.trim(),
     kingaku: $("kingaku").value.normalize("NFKC").replace(/[^0-9]/g, ""),
+    photos: state.photos.map((b64) => ({ b64 })),
   };
 }
 
@@ -317,6 +373,7 @@ function toConfirm() {
     ["工事名", d.kojimei], ["予定登録", d.yotei ? "はい（見積依頼だけ）" : "いいえ（施工が決まっている）"]];
   if (d.kingaku) rows.push(["初回金額", Number(d.kingaku).toLocaleString("ja-JP") + " 円（税込）"]);
   if (d.memo) rows.push(["メモ", d.memo]);
+  if (d.photos.length) rows.push(["写真", d.photos.length + "枚（工事写真の 現場確認 に入ります）"]);
   $("confList").innerHTML = "";
   for (const [k, v] of rows) {
     const div = document.createElement("div");
@@ -335,7 +392,7 @@ async function send() {
   const d = formData();
   const err = $("sendErr");
   try {
-    const r = await post({ action: "daichoForm", key: store.get(LS_KEY), data: d });
+    const r = await post({ action: "daichoForm", key: store.get(LS_KEY), data: d }, d.photos.length ? 120000 : 30000);
     if (r.ok) {
       let last = {}; try { last = JSON.parse(store.get(LS_WHO) || "{}"); } catch (e) {}
       last[d.company] = d.who; store.set(LS_WHO, JSON.stringify(last));
@@ -375,12 +432,19 @@ async function waitResult(row) {
 function reset() {
   Object.assign(state, { company: state.company, kubun: "", koshu: "", yotei: "1" });
   for (const id of ["hacchusha", "kojimei", "kingaku", "memo"]) $(id).value = "";
+  state.photos = []; renderPhotos();
   renderCompany();
   document.querySelectorAll(".chips").forEach((box) => box.querySelectorAll("button").forEach((b) =>
     b.setAttribute("aria-pressed", String((b.dataset.v || b.textContent) === state[box.dataset.name]))));
   show("vForm");
 }
 
+$("phCam").onclick = () => $("phCamIn").click();
+$("phLib").onclick = () => $("phLibIn").click();
+for (const id of ["phCamIn", "phLibIn"]) $(id).onchange = (e) => { addPhotos(e.target.files); e.target.value = ""; };
+
+/* 2026-12-09 平川さん「合言葉は一旦抜いて」→ 合言葉の画面を出さずに始める（受け口も合言葉を見ない） */
+if (!store.get(LS_KEY)) store.set(LS_KEY, "-");
 if (store.get(LS_KEY)) {
   renderCompany();
   show("vForm");
